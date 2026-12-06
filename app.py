@@ -119,7 +119,7 @@ ES_ANLAMLAR = {
     "akademisyen": "akademik personel öğretim elemanı YÖKSİS profili",
     "personel": "personel YÖKSİS profili e-mail",
     "bölüm": "bölüm program",
-    "müdür": "yüksekokul müdürü yönetim",
+    "müdür": "yüksekokul müdürü yönetim director manager",
     "sekreter": "yüksekokul sekreteri idari personel",
     "telefon": "iletişim telefon e-posta adres",
     "adres": "iletişim adres ulaşım",
