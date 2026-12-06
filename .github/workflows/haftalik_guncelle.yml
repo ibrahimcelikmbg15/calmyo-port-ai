@@ -2,7 +2,7 @@ name: Haftalık bilgi bankası güncellemesi
 
 on:
   schedule:
-    - cron: "17 3 * * 1"   # Her pazartesi 06:17 (Türkiye saati)
+    - cron: "17 9 * * 1"   # Her pazartesi 12:17 TR (Gemini günlük kotası 11:00 TR'de sıfırlanır)
   workflow_dispatch:        # Actions sekmesinden elle de çalıştırılabilir
 
 permissions:

@@ -109,10 +109,35 @@ def kelimeler(metin: str) -> set[str]:
             if len(k) >= 4 and k not in DURAK}
 
 
-def ilgili_parcalar(soru: str, adet: int = 6) -> list[dict]:
-    """Anlamsal benzerlik + küçük bir anahtar kelime katkısı (hibrit arama)."""
+# Öğrencilerin günlük dili ile sitedeki resmî dil arasında köprü (yalnızca aramada kullanılır)
+ES_ANLAMLAR = {
+    "hoca": "akademik personel öğretim elemanı öğretim görevlisi öğretim üyesi kadro",
+    "öğretmen": "akademik personel öğretim elemanı",
+    "bölüm": "bölüm program",
+    "müdür": "yüksekokul müdürü yönetim",
+    "sekreter": "yüksekokul sekreteri idari personel",
+    "telefon": "iletişim telefon e-posta adres",
+    "adres": "iletişim adres ulaşım",
+    "yurt": "barınma olanakları yurt",
+    "ders programı": "haftalık ders programı",
+    "sınav": "sınav programı takvim",
+    "burs": "burs başvuru",
+}
+TIP_KATKISI = {"sayfa": 0.03, "haber": 0.015, "etkinlik": 0.015}   # güncel site içeriği, eski belgelerin önüne
+
+
+def arama_metni(soru: str) -> str:
+    kucuk = soru.translate(TR_KUCUK).lower()
+    ekler = [v for k, v in ES_ANLAMLAR.items() if k in kucuk]
+    return soru + (" (" + " ".join(ekler) + ")" if ekler else "")
+
+
+def ilgili_parcalar(soru: str, adet: int = 8) -> list[dict]:
+    """Anlamsal benzerlik + anahtar kelime + içerik türü katkısı (hibrit arama)."""
+    soru = arama_metni(soru)
     sv = tr.gemini_gomucu(client, "RETRIEVAL_QUERY")([soru])[0]
     puan = vektorler @ sv
+    puan = puan + np.array([TIP_KATKISI.get(p["tip"], 0.0) for p in parcalar], dtype=np.float32)
     soru_k = kelimeler(soru)
     if soru_k:
         for i in np.argsort(puan)[::-1][:60]:
@@ -154,6 +179,13 @@ ait tarih, kural veya rakam ekleme.
 6. Bir soruda iki tür birlikteyse (ör. "Dijital tarım nedir, bizde bu program var mı?") okula ait \
 kısmı yalnızca kaynaklardan, genel kısmı genel bilgiyle cevapla ve hangisinin hangisi olduğunu belli et.
 
+Kaynakların kullanımı:
+- Kaynak başlığında [SİTE SAYFASI], [HABER/DUYURU] veya [BELGE] etiketi vardır. Bilgiler çelişirse GÜNCEL \
+site sayfasını esas al; rapor, tutanak, öz değerlendirme gibi belgeler geçmiş yıllara ait olabilir. Bir \
+belgeden bilgi veriyorsan belgenin yılını belirt (ör. "2023 faaliyet raporuna göre").
+- "Kaç tane", "kimler", "listele" gibi sorularda ilgili TÜM kaynakları birleştir (ör. her bölümün kadro \
+sayfasındaki kişileri ayrı ayrı say ve topla); sayıyı tek bir eski belgeden alma.
+
 Her durumda:
 7. Açık, nazik ve kısa Türkçe kullan; gerekirse madde işaretleri kullan. Soru İngilizce ise İngilizce cevap ver.
 8. Cevabın sonuna kaynak listesi yazma; kaynaklar arayüzde ayrıca gösteriliyor.
@@ -162,11 +194,15 @@ kibarca okul ve eğitim konularına yönlendir.
 """
 
 
+ETIKET = {"sayfa": "SİTE SAYFASI", "haber": "HABER/DUYURU", "etkinlik": "HABER/DUYURU"}
+
+
 def cevap_akisi(soru: str, kaynaklar: list[dict], gecmis: list[dict]):
     from google.genai import types
 
     baglam = "\n\n".join(
-        f"[KAYNAK {n}] {k['baslik']} ({k['url']})\n{k['metin']}" for n, k in enumerate(kaynaklar, 1)
+        f"[KAYNAK {n}] [{ETIKET.get(k['tip'], 'BELGE')}] {k['baslik']} ({k['url']})\n{k['metin']}"
+        for n, k in enumerate(kaynaklar, 1)
     )
     onceki = "\n".join(f"{'Kullanıcı' if m['role'] == 'user' else 'Asistan'}: {m['content'][:600]}"
                        for m in gecmis[-4:])

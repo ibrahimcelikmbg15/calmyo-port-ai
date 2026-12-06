@@ -297,7 +297,13 @@ def siteyi_tara(max_sayfa: int = 900, max_belge: int = 250, bildir: Bildir = pri
                         and foto not in fotolar):
                     fotolar.append(foto)
 
+            # Sayfa yolu (ör. "Personel > Akademik Personel > Gıda İşleme Bölümü") silinmeden önce alınır;
+            # kadro sayfaları gibi yalnızca isim listesi içeren sayfaların bulunabilmesi için gereklidir.
+            yol_satiri = " > ".join(li.get_text(" ", strip=True) for li in soup.select("ol.breadcrumb li")
+                                    if li.get_text(strip=True))
             metin = html_metni(soup)
+            if yol_satiri and kayit_tipi(url) == "sayfa":
+                metin = f"Sayfa konumu: {yol_satiri}\n{metin}"
             if len(metin) > 40:
                 kayitlar.append({"tip": kayit_tipi(url), "url": url, "baslik": baslik,
                                  "icerik": metin, "fotolar": fotolar[:4]})
