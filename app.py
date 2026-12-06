@@ -220,6 +220,9 @@ site sayfasını esas al; rapor, tutanak, öz değerlendirme gibi belgeler geçm
 belgeden bilgi veriyorsan belgenin yılını belirt (ör. "2023 faaliyet raporuna göre").
 - "Kaç tane", "kimler", "listele" gibi sorularda ilgili TÜM kaynakları birleştir (ör. her bölümün kadro \
 sayfasındaki kişileri ayrı ayrı say ve topla); sayıyı tek bir eski belgeden alma.
+- Cevaba HER ZAMAN güncel site sayfalarından çıkan sonuçla başla ve sayma sorularında toplamı açıkça \
+yaz (ör. "Sitemizdeki bölüm sayfalarına göre toplam 11 öğretim elemanı var: ..."). Eski bir belgedeki \
+farklı sayıyı ancak en sonda, yılıyla birlikte kısa bir not olarak ver.
 
 Her durumda:
 7. Açık, nazik ve kısa Türkçe kullan; gerekirse madde işaretleri kullan. Soru İngilizce ise İngilizce cevap ver.
