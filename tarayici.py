@@ -59,7 +59,8 @@ PARCA_DOSYASI = os.path.join(VERI_KLASORU, "calmyo_parcalar.json")
 
 EMBED_MODELI = os.getenv("EMBED_MODELI", "gemini-embedding-001")
 EMBED_BOYUT = 768                        # 3072 yerine 768: dosya 4 kat küçük, kalite neredeyse aynı
-EMBED_GRUP = 50                          # Tek istekte gönderilen parça sayısı
+EMBED_GRUP = 45                          # Tek istekte gönderilen parça sayısı
+EMBED_DAKIKA_LIMITI = 90                 # Ücretsiz katman: dakikada 100 parça sınırı (pay bırakıldı)
 
 Bildir = Callable[[str], None]
 
@@ -356,6 +357,21 @@ def gemini_gomucu(client, gorev: str) -> Callable[[list[str]], np.ndarray]:
     return gom
 
 
+def _parca_anahtari(p: dict) -> str:
+    return hashlib.sha256(f"{EMBED_MODELI}|{EMBED_BOYUT}|{p['baslik']}|{p['metin']}".encode("utf-8")).hexdigest()[:24]
+
+
+def _onceki_vektorler() -> dict[str, np.ndarray]:
+    """Bir önceki indeksteki vektörleri anahtarlarıyla döndürür (değişmeyen parçalar yeniden gömülmez)."""
+    try:
+        with open(PARCA_DOSYASI, encoding="utf-8") as f:
+            eski = json.load(f)["parcalar"]
+        v = np.load(INDEKS_DOSYASI)["vektorler"].astype(np.float32)
+        return {_parca_anahtari(p): v[i] for i, p in enumerate(eski) if i < len(v)}
+    except Exception:  # noqa: BLE001 — ilk çalıştırma veya bozuk dosya
+        return {}
+
+
 def indeks_olustur(kayitlar: list[dict], gom: Callable[[list[str]], np.ndarray],
                    bildir: Bildir = print) -> tuple[np.ndarray, list[dict]]:
     parcalar = []
@@ -366,23 +382,42 @@ def indeks_olustur(kayitlar: list[dict], gom: Callable[[list[str]], np.ndarray],
     if not parcalar:
         raise RuntimeError("İndekslenecek metin bulunamadı — tarama sonucu boş.")
 
-    vektorler = []
-    for i in range(0, len(parcalar), EMBED_GRUP):
-        grup = parcalar[i:i + EMBED_GRUP]
-        # Başlığı da metne katmak, "staj yönergesi" gibi sorularda isabeti artırır
-        girdiler = [f"{p['baslik']}\n{p['metin']}" for p in grup]
-        for deneme in range(5):
-            try:
-                vektorler.append(gom(girdiler))
+    onceki = _onceki_vektorler()
+    vektorler: list[np.ndarray | None] = [onceki.get(_parca_anahtari(p)) for p in parcalar]
+    eksik = [i for i, v in enumerate(vektorler) if v is None]
+    bildir(f"{len(parcalar)} parça: {len(parcalar) - len(eksik)} tanesi önceki indeksten alındı, "
+           f"{len(eksik)} tanesi yeniden işlenecek.")
+
+    pencere: list[tuple[float, int]] = []          # (zaman, parça sayısı) — dakikalık kota takibi
+    for j in range(0, len(eksik), EMBED_GRUP):
+        idx = eksik[j:j + EMBED_GRUP]
+        # Dakikalık sınırı aşmamak için gerekirse bekle
+        while True:
+            simdi = time.time()
+            pencere = [(t, n) for t, n in pencere if simdi - t < 60]
+            if sum(n for _, n in pencere) + len(idx) <= EMBED_DAKIKA_LIMITI:
                 break
-            except Exception as e:  # noqa: BLE001 — kota (429) vb. için bekle-tekrar dene
-                bekle = 2 ** deneme * 5
-                bildir(f"  ! Embedding hatası, {bekle} sn sonra tekrar: {e}")
+            time.sleep(max(1.0, 60 - (simdi - pencere[0][0]) + 0.5))
+        # Başlığı da metne katmak, "staj yönergesi" gibi sorularda isabeti artırır
+        girdiler = [f"{parcalar[i]['baslik']}\n{parcalar[i]['metin']}" for i in idx]
+        for deneme in range(8):
+            try:
+                m = gom(girdiler)
+                break
+            except Exception as e:  # noqa: BLE001 — 429 kota: bir dakika bekleyip tekrar dene
+                kota = "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)
+                if kota and "PerDay" in str(e):
+                    raise RuntimeError("Günlük embedding kotası doldu; yarın tekrar deneyin.") from e
+                bekle = 62 if kota else 2 ** deneme * 5
+                bildir(f"  ! Embedding {'kota sınırı' if kota else 'hatası'}, {bekle} sn bekleniyor...")
                 time.sleep(bekle)
         else:
             raise RuntimeError("Embedding servisine ulaşılamadı.")
-        bildir(f"İndeksleniyor: {min(i + EMBED_GRUP, len(parcalar))}/{len(parcalar)} parça")
-    return np.vstack(vektorler), parcalar
+        pencere.append((time.time(), len(idx)))
+        for i, v in zip(idx, m):
+            vektorler[i] = v
+        bildir(f"İndeksleniyor: {min(j + EMBED_GRUP, len(eksik))}/{len(eksik)} yeni parça")
+    return np.vstack(vektorler).astype(np.float32), parcalar
 
 
 def kaydet(kayitlar: list[dict], vektorler: np.ndarray, parcalar: list[dict]) -> dict:
