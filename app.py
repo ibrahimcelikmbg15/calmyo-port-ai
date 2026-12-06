@@ -104,6 +104,9 @@ DURAK = set("ve veya ile için gibi nasıl nedir neler nerede hangi kadar daha o
             "bir bu şu çal myo okul okulun okulumuz mı mi mu mü var yok ben bana".split())
 
 
+DURAK_KOK = {k[:5] for k in DURAK} | {"tane", "kaç", "nedi", "nelerd", "olan"}
+
+
 def kelimeler(metin: str) -> set[str]:
     return {k for k in re.findall(r"\w+", metin.translate(TR_KUCUK).lower())
             if len(k) >= 4 and k not in DURAK}
@@ -111,8 +114,10 @@ def kelimeler(metin: str) -> set[str]:
 
 # Öğrencilerin günlük dili ile sitedeki resmî dil arasında köprü (yalnızca aramada kullanılır)
 ES_ANLAMLAR = {
-    "hoca": "akademik personel öğretim elemanı öğretim görevlisi öğretim üyesi kadro",
-    "öğretmen": "akademik personel öğretim elemanı",
+    "hoca": "akademik personel öğretim elemanı kadro bölüm başkanı YÖKSİS profili",
+    "öğretmen": "akademik personel öğretim elemanı YÖKSİS profili",
+    "akademisyen": "akademik personel öğretim elemanı YÖKSİS profili",
+    "personel": "personel YÖKSİS profili e-mail",
     "bölüm": "bölüm program",
     "müdür": "yüksekokul müdürü yönetim",
     "sekreter": "yüksekokul sekreteri idari personel",
@@ -132,18 +137,48 @@ def arama_metni(soru: str) -> str:
     return soru + (" (" + " ".join(ekler) + ")" if ekler else "")
 
 
+def _kokler(metin: str) -> list[str]:
+    """Kaba Türkçe kök: kelimenin ilk 5 harfi (staj/stajı/stajın → staj, yönergesi → yöner)."""
+    return [k[:5] for k in re.findall(r"\w+", metin.translate(TR_KUCUK).lower()) if len(k) >= 3]
+
+
+@st.cache_resource
+def bm25_indeksi(_damga: str):
+    """Tüm parçalar için BM25 istatistikleri (bir kez hesaplanır)."""
+    from collections import Counter
+    belgeler = [Counter(_kokler(p["baslik"] + " " + p["metin"])) for p in parcalar]
+    uzunluk = np.array([sum(c.values()) for c in belgeler], dtype=np.float32)
+    df = Counter()
+    for c in belgeler:
+        df.update(c.keys())
+    n = len(belgeler)
+    idf = {k: float(np.log(1 + (n - v + 0.5) / (v + 0.5))) for k, v in df.items()}
+    return belgeler, uzunluk, float(uzunluk.mean() or 1), idf
+
+
+def kelime_puani(soru: str, damga: str, k1: float = 1.2, b: float = 0.75) -> np.ndarray:
+    """BM25 puanı, 0-1 aralığına ölçeklenmiş."""
+    belgeler, uzunluk, ort, idf = bm25_indeksi(damga)
+    terimler = {k for k in _kokler(soru) if k not in DURAK_KOK}
+    puan = np.zeros(len(belgeler), dtype=np.float32)
+    for i, c in enumerate(belgeler):
+        s = 0.0
+        for t in terimler:
+            tf = c.get(t)
+            if tf:
+                s += idf[t] * tf * (k1 + 1) / (tf + k1 * (1 - b + b * uzunluk[i] / ort))
+        puan[i] = s
+    return puan / puan.max() if puan.max() > 0 else puan
+
+
 def ilgili_parcalar(soru: str, adet: int = 8) -> list[dict]:
-    """Anlamsal benzerlik + anahtar kelime + içerik türü katkısı (hibrit arama)."""
-    soru = arama_metni(soru)
-    sv = tr.gemini_gomucu(client, "RETRIEVAL_QUERY")([soru])[0]
-    puan = vektorler @ sv
-    puan = puan + np.array([TIP_KATKISI.get(p["tip"], 0.0) for p in parcalar], dtype=np.float32)
-    soru_k = kelimeler(soru)
-    if soru_k:
-        for i in np.argsort(puan)[::-1][:60]:
-            metin = (parcalar[i]["baslik"] + " " + parcalar[i]["metin"]).translate(TR_KUCUK).lower()
-            isabet = sum(1 for k in soru_k if k[:6] in metin)   # kaba Türkçe kök eşleşmesi
-            puan[i] += 0.03 * min(isabet, 4)
+    """Hibrit arama: anlamsal benzerlik + tüm parçalarda anahtar kelime + içerik türü katkısı."""
+    genis = arama_metni(soru)
+    sv = tr.gemini_gomucu(client, "RETRIEVAL_QUERY")([genis])[0]
+    anlam = vektorler @ sv
+    kelime = kelime_puani(genis, indeks_bilgisi.get("guncelleme", ""))
+    tur = np.array([TIP_KATKISI.get(p["tip"], 0.0) for p in parcalar], dtype=np.float32)
+    puan = anlam + 0.2 * kelime + tur
     secilen, url_sayaci = [], {}
     for i in np.argsort(puan)[::-1]:
         p = parcalar[i]
