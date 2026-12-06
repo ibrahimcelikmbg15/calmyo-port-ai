@@ -420,8 +420,16 @@ def indeks_olustur(kayitlar: list[dict], gom: Callable[[list[str]], np.ndarray],
     return np.vstack(vektorler).astype(np.float32), parcalar
 
 
-def kaydet(kayitlar: list[dict], vektorler: np.ndarray, parcalar: list[dict]) -> dict:
-    os.makedirs(VERI_KLASORU, exist_ok=True)
+def yollar(klasor: str = VERI_KLASORU) -> tuple[str, str, str]:
+    return (os.path.join(klasor, "calmyo_bilgi_bankasi.json"),
+            os.path.join(klasor, "calmyo_indeks.npz"),
+            os.path.join(klasor, "calmyo_parcalar.json"))
+
+
+def kaydet(kayitlar: list[dict], vektorler: np.ndarray, parcalar: list[dict],
+           klasor: str = VERI_KLASORU) -> dict:
+    os.makedirs(klasor, exist_ok=True)
+    BILGI_BANKASI, INDEKS_DOSYASI, PARCA_DOSYASI = yollar(klasor)
     bilgi = {"guncelleme": datetime.now(timezone.utc).isoformat(timespec="minutes"),
              "kayit": len(kayitlar), "parca": len(parcalar), "model": EMBED_MODELI}
     with open(BILGI_BANKASI, "w", encoding="utf-8") as f:
@@ -432,11 +440,12 @@ def kaydet(kayitlar: list[dict], vektorler: np.ndarray, parcalar: list[dict]) ->
     return bilgi
 
 
-def tam_guncelleme(client, max_sayfa: int = 400, bildir: Bildir = print) -> dict:
+def tam_guncelleme(client, max_sayfa: int = 400, bildir: Bildir = print,
+                   klasor: str = VERI_KLASORU) -> dict:
     kayitlar = ortak_satirlari_temizle(siteyi_tara(max_sayfa=max_sayfa, bildir=bildir))
     bildir(f"Temizlik sonrası {len(kayitlar)} kayıt kaldı.")
     vektorler, parcalar = indeks_olustur(kayitlar, gemini_gomucu(client, "RETRIEVAL_DOCUMENT"), bildir)
-    return kaydet(kayitlar, vektorler, parcalar)
+    return kaydet(kayitlar, vektorler, parcalar, klasor)
 
 
 if __name__ == "__main__":

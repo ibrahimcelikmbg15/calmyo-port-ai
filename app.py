@@ -68,21 +68,36 @@ client = istemci()
 
 
 # ------------------------------------------------------------ BİLGİ BANKASI ---
-def _dosya_damgasi() -> float:
-    return os.path.getmtime(tr.INDEKS_DOSYASI) if os.path.exists(tr.INDEKS_DOSYASI) else 0.0
+# GitHub'daki indeks veri/ klasöründe; yönetici panelinden yapılan tarama veri_panel/ klasörüne
+# yazılır (git güncellemeleriyle çakışmasın diye). Hangisi daha yeniyse o kullanılır.
+PANEL_KLASORU = "veri_panel"
+
+
+def _guncelleme(klasor: str) -> str:
+    try:
+        with open(tr.yollar(klasor)[2], encoding="utf-8") as f:
+            return json.load(f).get("bilgi", {}).get("guncelleme", "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def etkin_klasor() -> str:
+    return PANEL_KLASORU if _guncelleme(PANEL_KLASORU) > _guncelleme(tr.VERI_KLASORU) else tr.VERI_KLASORU
 
 
 @st.cache_resource(show_spinner="Çal MYO bilgi bankası yükleniyor...")
-def indeksi_yukle(_damga: float):
-    if not (os.path.exists(tr.INDEKS_DOSYASI) and os.path.exists(tr.PARCA_DOSYASI)):
+def indeksi_yukle(klasor: str, _damga: str):
+    _, indeks, parca = tr.yollar(klasor)
+    if not (os.path.exists(indeks) and os.path.exists(parca)):
         return None, [], {}
-    vektorler = np.load(tr.INDEKS_DOSYASI)["vektorler"].astype(np.float32)
-    with open(tr.PARCA_DOSYASI, encoding="utf-8") as f:
+    vektorler = np.load(indeks)["vektorler"].astype(np.float32)
+    with open(parca, encoding="utf-8") as f:
         veri = json.load(f)
     return vektorler, veri["parcalar"], veri.get("bilgi", {})
 
 
-vektorler, parcalar, indeks_bilgisi = indeksi_yukle(_dosya_damgasi())
+_klasor = etkin_klasor()
+vektorler, parcalar, indeks_bilgisi = indeksi_yukle(_klasor, _guncelleme(_klasor))
 
 TR_KUCUK = str.maketrans("IİÇĞÖŞÜ", "ıiçğöşü")
 DURAK = set("ve veya ile için gibi nasıl nedir neler nerede hangi kadar daha olan olarak "
@@ -202,17 +217,18 @@ with st.sidebar:
             if st.button("🔄 Siteyi tara ve bilgi bankasını güncelle", use_container_width=True):
                 with st.status("Çal MYO sitesi taranıyor...", expanded=True) as durum:
                     satir = st.empty()
-                    bilgi = tr.tam_guncelleme(client, max_sayfa=max_sayfa, bildir=lambda m: satir.write(m))
+                    bilgi = tr.tam_guncelleme(client, max_sayfa=max_sayfa, bildir=lambda m: satir.write(m),
+                                              klasor=PANEL_KLASORU)
                     durum.update(label=f"Tamamlandı: {bilgi['kayit']} kayıt, {bilgi['parca']} parça",
                                  state="complete")
                 st.cache_resource.clear()
                 st.success("Güncellendi. Kalıcı olması için aşağıdaki dosyayı GitHub'daki veri/ klasörüne yükleyin.")
-            if os.path.exists(tr.INDEKS_DOSYASI):
+            if os.path.exists(tr.yollar(PANEL_KLASORU)[1]):
                 tampon = io.BytesIO()
                 with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
-                    for yol in (tr.BILGI_BANKASI, tr.INDEKS_DOSYASI, tr.PARCA_DOSYASI):
-                        if os.path.exists(yol):
-                            z.write(yol)
+                    for yol in tr.yollar(PANEL_KLASORU):
+                        if os.path.exists(yol):   # zip içinde veri/ adıyla: repoya doğrudan konabilir
+                            z.write(yol, arcname=os.path.join(tr.VERI_KLASORU, os.path.basename(yol)))
                 st.download_button("⬇️ veri/ klasörünü indir (zip)", tampon.getvalue(),
                                    "calmyo_veri.zip", use_container_width=True)
 
