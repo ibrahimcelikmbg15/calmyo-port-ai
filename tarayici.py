@@ -82,15 +82,33 @@ def sayfa_kapsamda_mi(url: str) -> bool:
     return not yol.endswith(ATLA_UZANTILAR + (".pdf", ".docx"))
 
 
+KISA_LINK_ALANI = "d.pau.edu.tr"         # Bukalemun CMS ekli dosyaları d.pau.edu.tr/xxxx kısa linkiyle verir
+
+
 def belge_mi(url: str) -> str | None:
+    """'pdf', 'word', 'bilinmiyor' (kısa link: türü içerikten anlaşılır) veya None."""
     p = urlparse(url)
-    if not p.netloc.lower().endswith(BELGE_ALANI):
+    alan = p.netloc.lower()
+    if not alan.endswith(BELGE_ALANI):
         return None
     yol = p.path.lower()
     if yol.endswith(".pdf"):
         return "pdf"
     if yol.endswith(".docx"):
         return "word"
+    if alan == KISA_LINK_ALANI and len(yol) > 1:
+        return "bilinmiyor"
+    return None
+
+
+def icerik_turu(icerik: bytes) -> str | None:
+    """Dosya imzasına (magic bytes) bakarak PDF / DOCX ayırt eder."""
+    if icerik[:5] == b"%PDF-":
+        return "pdf"
+    if icerik[:2] == b"PK" and b"word/" in icerik[:4000]:
+        return "word"
+    if icerik[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":   # eski Word .doc (OLE)
+        return "doc"
     return None
 
 
@@ -113,10 +131,14 @@ def robots_yukle(oturum: requests.Session) -> RobotFileParser | None:
 
 # ------------------------------------------------------------ İÇERİK OKUMA ---
 def html_metni(soup: BeautifulSoup) -> str:
-    """Script/menü/altbilgi gibi gürültüyü atıp satır satır metin döndürür."""
-    for etiket in soup(["script", "style", "noscript", "nav", "footer", "header",
-                        "form", "iframe", "svg", "button"]):
+    """Script/menü/altbilgi gibi gürültüyü atıp satır satır metin döndürür.
+    PAÜ (Bukalemun/ASP.NET) sayfalarında asıl içerik <main> içindedir; bütün sayfa ise
+    tek bir <form id="aspnetForm"> içinde durduğu için <form> etiketi ASLA silinmez."""
+    kok = soup.find("main") or soup.body or soup
+    for etiket in kok(["script", "style", "noscript", "nav", "footer", "header",
+                       "iframe", "svg", "button", "select", "input"]):
         etiket.decompose()
+    soup = kok
     for el in soup.find_all(True):
         if el.attrs is None:            # üst öğesi silinmiş alt öğeler
             continue
@@ -147,6 +169,26 @@ def word_oku(icerik: bytes) -> str:
     return "\n".join(satirlar)
 
 
+def doc_oku(icerik: bytes) -> str:
+    """Eski .doc dosyalarını 'antiword' ile okur (Streamlit Cloud: packages.txt,
+    GitHub Actions: apt-get). Araç yoksa boş döner; belge yine adıyla indekslenir."""
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which("antiword"):
+        return ""
+    with tempfile.NamedTemporaryFile(suffix=".doc", delete=False) as f:
+        f.write(icerik)
+        yol = f.name
+    try:
+        return subprocess.run(["antiword", "-w", "0", yol], capture_output=True, timeout=60,
+                              text=True, encoding="utf-8", errors="ignore").stdout
+    except Exception:  # noqa: BLE001
+        return ""
+    finally:
+        os.remove(yol)
+
+
 def kayit_tipi(url: str) -> str:
     yol = urlparse(url).path.lower()
     if "/haber" in yol or "duyuru" in yol:
@@ -165,7 +207,7 @@ def siteyi_tara(max_sayfa: int = 400, max_belge: int = 150, bildir: Bildir = pri
 
     kuyruk = deque(url_normallestir(u) for u in BASLANGIC_URLLERI)
     gorulen = set(kuyruk)
-    belge_kuyrugu: list[tuple[str, str, str]] = []   # (url, tür, bağlantı metni)
+    belge_kuyrugu: list[tuple[str, str, str]] = []   # (url, tür, "sayfa – bağlantı metni")
     gorulen_belgeler: set[str] = set()
     kayitlar: list[dict] = []
     ziyaret = 0
@@ -196,7 +238,9 @@ def siteyi_tara(max_sayfa: int = 400, max_belge: int = 150, bildir: Bildir = pri
                 tur = belge_mi(link)
                 if tur and link not in gorulen_belgeler:
                     gorulen_belgeler.add(link)
-                    belge_kuyrugu.append((link, tur, a.get_text(" ", strip=True)))
+                    metin_a = a.get_text(" ", strip=True)
+                    sayfa_adi = baslik.split(" - ")[-1].strip()
+                    belge_kuyrugu.append((link, tur, f"{sayfa_adi} – {metin_a}" if metin_a else sayfa_adi))
                 elif not tur and sayfa_kapsamda_mi(link) and link not in gorulen:
                     gorulen.add(link)
                     kuyruk.append(link)
@@ -221,23 +265,32 @@ def siteyi_tara(max_sayfa: int = 400, max_belge: int = 150, bildir: Bildir = pri
             bildir(f"  ! Hata ({url}): {e}")
 
     # Belgeleri oku (sayfalardan sonra; aynı belge bir kez)
-    for i, (link, tur, baglanti_metni) in enumerate(belge_kuyrugu[:max_belge], 1):
+    okunan = 0
+    for i, (link, tur, baslik) in enumerate(belge_kuyrugu[:max_belge], 1):
         try:
-            bildir(f"[belge {i}/{min(len(belge_kuyrugu), max_belge)}] {link}")
+            bildir(f"[belge {i}/{min(len(belge_kuyrugu), max_belge)}] {baslik}")
             r = oturum.get(link, timeout=30)
             if r.status_code != 200 or len(r.content) > MAX_BELGE_MB * 1024 * 1024:
                 continue
-            metin = pdf_oku(r.content) if tur == "pdf" else word_oku(r.content)
+            gercek_tur = icerik_turu(r.content) or (tur if tur != "bilinmiyor" else None)
+            if gercek_tur is None:
+                continue                      # resim, Excel vb. — atla
+            okuyucu = {"pdf": pdf_oku, "word": word_oku, "doc": doc_oku}[gercek_tur]
+            metin = okuyucu(r.content)
             metin = "\n".join(" ".join(s.split()) for s in metin.splitlines() if s.strip())
+            etiket = {"pdf": "PDF", "word": "WORD", "doc": "WORD"}[gercek_tur]
             if len(metin) < 50:
-                bildir(f"  ! Metin çıkmadı (taranmış/resim PDF olabilir): {dosya_adi(link)}")
-                continue
-            baslik = baglanti_metni if len(baglanti_metni) > 5 else dosya_adi(link)
-            kayitlar.append({"tip": tur, "url": link, "baslik": f"{tur.upper()}: {baslik}",
-                             "icerik": metin, "fotolar": []})
+                # İçi okunamasa da (taranmış PDF, antiword yok) belge adıyla ve linkiyle bulunabilsin
+                metin = (f"{baslik}\nBu belge Çal MYO web sitesinde indirilebilir bir "
+                         f"{etiket} dosyasıdır (form/dilekçe/doküman). İndirme bağlantısı: {link}")
+            else:
+                okunan += 1
+            kayitlar.append({"tip": "pdf" if gercek_tur == "pdf" else "word", "url": link,
+                             "baslik": f"{etiket}: {baslik}", "icerik": metin, "fotolar": []})
             time.sleep(BEKLEME)
         except Exception as e:  # noqa: BLE001
             bildir(f"  ! Belge hatası ({link}): {e}")
+    bildir(f"Belgeler: {okunan} tanesinin içeriği okundu, diğerleri adıyla eklendi.")
 
     bildir(f"Tarama bitti: {ziyaret} sayfa ziyaret edildi, {len(kayitlar)} kayıt, "
            f"{len(belge_kuyrugu)} belge bağlantısı bulundu.")
