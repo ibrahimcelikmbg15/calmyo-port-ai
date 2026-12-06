@@ -83,6 +83,13 @@ def sayfa_kapsamda_mi(url: str) -> bool:
     return not yol.endswith(ATLA_UZANTILAR + (".pdf", ".docx"))
 
 
+# Haber/etkinlik listeleri sayfada JavaScript ile (kaydırdıkça) yüklenir; ham HTML'de yoktur.
+# Bu yüzden tam liste PAÜ'nün kendi servisinden çekilir. pWebsite=11 → Çal MYO.
+LISTE_SERVISI = "https://www.pau.edu.tr/webService/SearchService.asmx/GetPostList"
+WEBSITE_ID = "11"
+LISTE_TURLERI = {"1": "haber", "2": "etkinlikTakvimi"}   # pPostType → URL yolu
+DILLER = {"1": "tr", "2": "en"}                            # pLangId → URL dili
+
 KISA_LINK_ALANI = "d.pau.edu.tr"         # Bukalemun CMS ekli dosyaları d.pau.edu.tr/xxxx kısa linkiyle verir
 
 
@@ -200,7 +207,35 @@ def kayit_tipi(url: str) -> str:
 
 
 # ------------------------------------------------------------------ TARAMA ---
-def siteyi_tara(max_sayfa: int = 400, max_belge: int = 150, bildir: Bildir = print) -> list[dict]:
+def servisten_haber_linkleri(oturum: requests.Session, bildir: Bildir = print,
+                             max_liste_sayfasi: int = 40) -> list[str]:
+    """Tüm haber/duyuru ve etkinlik adreslerini PAÜ liste servisinden toplar."""
+    linkler = []
+    for tip, yol in LISTE_TURLERI.items():
+        for dil_id, dil in DILLER.items():
+            adet = 0
+            for no in range(1, max_liste_sayfasi + 1):
+                govde = (f"{{ 'pPostType': '{tip}', 'pWebsite':'{WEBSITE_ID}', "
+                         f"'pLangId':'{dil_id}', 'pPageNo':'{no}' }}")
+                try:
+                    r = oturum.post(LISTE_SERVISI, data=govde.encode("utf-8"), timeout=20,
+                                    headers={"Content-Type": "application/json; charset=utf-8"})
+                    ogeler = json.loads(r.json()["d"]) if r.status_code == 200 else []
+                except Exception as e:  # noqa: BLE001
+                    bildir(f"  ! Liste servisi hatası ({yol}/{dil} s.{no}): {e}")
+                    break
+                if not ogeler:
+                    break
+                for o in ogeler:
+                    if o.get("uri"):
+                        linkler.append(f"https://{KAPSAM_ALAN}{KAPSAM_YOL}/{dil}/{yol}/{o['uri']}")
+                adet += len(ogeler)
+                time.sleep(BEKLEME)
+            bildir(f"Liste servisi: {yol} ({dil}) → {adet} kayıt")
+    return linkler
+
+
+def siteyi_tara(max_sayfa: int = 900, max_belge: int = 250, bildir: Bildir = print) -> list[dict]:
     """Siteyi tarar; her sayfa/belge için {tip,url,baslik,icerik,fotolar} kaydı döndürür."""
     oturum = requests.Session()
     oturum.headers.update(HEADERS)
@@ -208,6 +243,11 @@ def siteyi_tara(max_sayfa: int = 400, max_belge: int = 150, bildir: Bildir = pri
 
     kuyruk = deque(url_normallestir(u) for u in BASLANGIC_URLLERI)
     gorulen = set(kuyruk)
+    for u in servisten_haber_linkleri(oturum, bildir):
+        u = url_normallestir(u)
+        if u not in gorulen:
+            gorulen.add(u)
+            kuyruk.append(u)
     belge_kuyrugu: list[tuple[str, str, str]] = []   # (url, tür, "sayfa – bağlantı metni")
     gorulen_belgeler: set[str] = set()
     kayitlar: list[dict] = []
@@ -258,7 +298,7 @@ def siteyi_tara(max_sayfa: int = 400, max_belge: int = 150, bildir: Bildir = pri
                     fotolar.append(foto)
 
             metin = html_metni(soup)
-            if len(metin) > 80:
+            if len(metin) > 40:
                 kayitlar.append({"tip": kayit_tipi(url), "url": url, "baslik": baslik,
                                  "icerik": metin, "fotolar": fotolar[:4]})
             time.sleep(BEKLEME)
@@ -389,7 +429,10 @@ def indeks_olustur(kayitlar: list[dict], gom: Callable[[list[str]], np.ndarray],
            f"{len(eksik)} tanesi yeniden işlenecek.")
 
     pencere: list[tuple[float, int]] = []          # (zaman, parça sayısı) — dakikalık kota takibi
+    gunluk_kota_doldu = False
     for j in range(0, len(eksik), EMBED_GRUP):
+        if gunluk_kota_doldu:
+            break
         idx = eksik[j:j + EMBED_GRUP]
         # Dakikalık sınırı aşmamak için gerekirse bekle
         while True:
@@ -400,24 +443,35 @@ def indeks_olustur(kayitlar: list[dict], gom: Callable[[list[str]], np.ndarray],
             time.sleep(max(1.0, 60 - (simdi - pencere[0][0]) + 0.5))
         # Başlığı da metne katmak, "staj yönergesi" gibi sorularda isabeti artırır
         girdiler = [f"{parcalar[i]['baslik']}\n{parcalar[i]['metin']}" for i in idx]
+        m = None
         for deneme in range(8):
             try:
                 m = gom(girdiler)
                 break
             except Exception as e:  # noqa: BLE001 — 429 kota: bir dakika bekleyip tekrar dene
                 kota = "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)
-                if kota and "PerDay" in str(e):
-                    raise RuntimeError("Günlük embedding kotası doldu; yarın tekrar deneyin.") from e
+                if kota and ("PerDay" in str(e) or "per day" in str(e).lower() or deneme >= 5):
+                    bildir("  ! Günlük embedding kotası doldu: işlenen kısım kaydedilecek, "
+                           "kalanı bir sonraki taramada tamamlanır.")
+                    gunluk_kota_doldu = True
+                    break
                 bekle = 62 if kota else 2 ** deneme * 5
                 bildir(f"  ! Embedding {'kota sınırı' if kota else 'hatası'}, {bekle} sn bekleniyor...")
                 time.sleep(bekle)
-        else:
+        if m is None:
+            if gunluk_kota_doldu:
+                break
             raise RuntimeError("Embedding servisine ulaşılamadı.")
         pencere.append((time.time(), len(idx)))
         for i, v in zip(idx, m):
             vektorler[i] = v
         bildir(f"İndeksleniyor: {min(j + EMBED_GRUP, len(eksik))}/{len(eksik)} yeni parça")
-    return np.vstack(vektorler).astype(np.float32), parcalar
+    hazir = [i for i, v in enumerate(vektorler) if v is not None]
+    if len(hazir) < len(parcalar):
+        bildir(f"  ! {len(parcalar) - len(hazir)} parça bu sefer işlenemedi (kota); sonraki taramada eklenecek.")
+    if not hazir:
+        raise RuntimeError("Hiç parça işlenemedi (kota).")
+    return np.vstack([vektorler[i] for i in hazir]).astype(np.float32), [parcalar[i] for i in hazir]
 
 
 def yollar(klasor: str = VERI_KLASORU) -> tuple[str, str, str]:
@@ -440,7 +494,7 @@ def kaydet(kayitlar: list[dict], vektorler: np.ndarray, parcalar: list[dict],
     return bilgi
 
 
-def tam_guncelleme(client, max_sayfa: int = 400, bildir: Bildir = print,
+def tam_guncelleme(client, max_sayfa: int = 900, bildir: Bildir = print,
                    klasor: str = VERI_KLASORU) -> dict:
     kayitlar = ortak_satirlari_temizle(siteyi_tara(max_sayfa=max_sayfa, bildir=bildir))
     bildir(f"Temizlik sonrası {len(kayitlar)} kayıt kaldı.")
@@ -450,7 +504,7 @@ def tam_guncelleme(client, max_sayfa: int = 400, bildir: Bildir = print,
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Çal MYO sitesini tara ve indeksle")
-    ap.add_argument("--max-sayfa", type=int, default=400)
+    ap.add_argument("--max-sayfa", type=int, default=900)
     arg = ap.parse_args()
     from google import genai
     anahtar = os.environ.get("GEMINI_API_KEY")

@@ -20,7 +20,7 @@ jobs:
       - name: Siteyi tara ve indeksle
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python tarayici.py --max-sayfa 400
+        run: python tarayici.py --max-sayfa 900
       - name: Değişiklik varsa kaydet
         run: |
           git config user.name "calmyo-port-ai-bot"

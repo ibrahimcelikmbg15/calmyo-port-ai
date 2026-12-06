@@ -213,7 +213,7 @@ with st.sidebar:
         if not ADMIN_SIFRE:
             st.caption("Yönetici paneli için Secrets'a ADMIN_SIFRE ekleyin.")
         elif st.text_input("Şifre", type="password") == ADMIN_SIFRE:
-            max_sayfa = st.slider("En fazla sayfa", 20, 800, 400, step=20)
+            max_sayfa = st.slider("En fazla sayfa", 20, 1200, 900, step=20)
             if st.button("🔄 Siteyi tara ve bilgi bankasını güncelle", use_container_width=True):
                 with st.status("Çal MYO sitesi taranıyor...", expanded=True) as durum:
                     satir = st.empty()
