@@ -1,0 +1,362 @@
+"""
+Çal MYO Port AI — Site tarayıcı ve indeksleyici
+------------------------------------------------
+pau.edu.tr/calmyo altındaki sayfaları, haberleri, etkinlikleri ve bu sayfalardan
+bağlantı verilen PDF / Word (.docx) belgelerini okur; tekrar eden menü/altbilgi
+metinlerini ayıklar; metni parçalara bölüp Gemini embedding modeliyle vektöre
+çevirir ve `veri/` klasörüne kaydeder.
+
+Kullanım (yerel bilgisayarda veya GitHub Actions'ta):
+    export GEMINI_API_KEY=...
+    python tarayici.py                # tam tarama + indeks
+    python tarayici.py --max-sayfa 50 # hızlı deneme
+
+Aynı fonksiyonlar app.py içindeki "Yönetici" panelinden de çağrılır.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import time
+from collections import Counter, deque
+from datetime import datetime, timezone
+from typing import Callable
+from urllib.parse import urljoin, urlparse, urlunparse
+from urllib.robotparser import RobotFileParser
+
+import numpy as np
+import requests
+from bs4 import BeautifulSoup
+
+# ---------------------------------------------------------------- AYARLAR ---
+BASLANGIC_URLLERI = [
+    "https://www.pau.edu.tr/calmyo/tr",
+    "https://www.pau.edu.tr/calmyo/tr/haberler",
+    "https://www.pau.edu.tr/calmyo/tr/etkinlikTakvimi",
+]
+KAPSAM_ALAN = "www.pau.edu.tr"          # Sayfalar yalnızca bu alan adında...
+KAPSAM_YOL = "/calmyo"                  # ...ve bu yol altında taranır
+BELGE_ALANI = "pau.edu.tr"              # PDF/Word: *.pau.edu.tr (cdn dahil) kabul
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; CalMYO-Port-AI/1.0; +https://www.pau.edu.tr/calmyo)"}
+BEKLEME = 0.5                           # İstekler arası saniye (sunucuyu yormamak için)
+MAX_BELGE_MB = 25
+
+FOTO_UZANTILARI = (".jpg", ".jpeg", ".png", ".webp")
+ATLA_UZANTILAR = FOTO_UZANTILARI + (".gif", ".svg", ".zip", ".rar", ".mp4", ".mp3",
+                                    ".xls", ".xlsx", ".ppt", ".pptx", ".doc")
+GURULTU_ANAHTARLARI = ("menu", "menü", "footer", "header", "breadcrumb", "sidebar",
+                       "navbar", "cookie", "social", "sosyal", "share")
+
+VERI_KLASORU = "veri"
+BILGI_BANKASI = os.path.join(VERI_KLASORU, "calmyo_bilgi_bankasi.json")
+INDEKS_DOSYASI = os.path.join(VERI_KLASORU, "calmyo_indeks.npz")
+PARCA_DOSYASI = os.path.join(VERI_KLASORU, "calmyo_parcalar.json")
+
+EMBED_MODELI = os.getenv("EMBED_MODELI", "gemini-embedding-001")
+EMBED_BOYUT = 768                        # 3072 yerine 768: dosya 4 kat küçük, kalite neredeyse aynı
+EMBED_GRUP = 50                          # Tek istekte gönderilen parça sayısı
+
+Bildir = Callable[[str], None]
+
+
+# ------------------------------------------------------------- YARDIMCILAR ---
+def url_normallestir(url: str) -> str:
+    """#çapa, sondaki / ve http/https farkını kaldırır."""
+    p = urlparse(url.strip())
+    p = p._replace(scheme="https", fragment="", path=p.path.rstrip("/") or "/")
+    return urlunparse(p)
+
+
+def sayfa_kapsamda_mi(url: str) -> bool:
+    p = urlparse(url)
+    if p.netloc.lower() != KAPSAM_ALAN:
+        return False
+    yol = p.path.lower()
+    if not (yol == KAPSAM_YOL or yol.startswith(KAPSAM_YOL + "/")):
+        return False
+    return not yol.endswith(ATLA_UZANTILAR + (".pdf", ".docx"))
+
+
+def belge_mi(url: str) -> str | None:
+    p = urlparse(url)
+    if not p.netloc.lower().endswith(BELGE_ALANI):
+        return None
+    yol = p.path.lower()
+    if yol.endswith(".pdf"):
+        return "pdf"
+    if yol.endswith(".docx"):
+        return "word"
+    return None
+
+
+def dosya_adi(url: str) -> str:
+    from urllib.parse import unquote
+    return unquote(urlparse(url).path.split("/")[-1]) or url
+
+
+def robots_yukle(oturum: requests.Session) -> RobotFileParser | None:
+    rp = RobotFileParser()
+    try:
+        r = oturum.get(f"https://{KAPSAM_ALAN}/robots.txt", timeout=10)
+        if r.status_code == 200:
+            rp.parse(r.text.splitlines())
+            return rp
+    except requests.RequestException:
+        pass
+    return None
+
+
+# ------------------------------------------------------------ İÇERİK OKUMA ---
+def html_metni(soup: BeautifulSoup) -> str:
+    """Script/menü/altbilgi gibi gürültüyü atıp satır satır metin döndürür."""
+    for etiket in soup(["script", "style", "noscript", "nav", "footer", "header",
+                        "form", "iframe", "svg", "button"]):
+        etiket.decompose()
+    for el in soup.find_all(True):
+        if el.attrs is None:            # üst öğesi silinmiş alt öğeler
+            continue
+        kimlik = " ".join([el.get("id") or ""] + list(el.get("class") or [])).lower()
+        if kimlik and any(k in kimlik for k in GURULTU_ANAHTARLARI):
+            el.decompose()
+    satirlar = []
+    for satir in soup.get_text(separator="\n").splitlines():
+        satir = " ".join(satir.split())
+        if satir:
+            satirlar.append(satir)
+    return "\n".join(satirlar)
+
+
+def pdf_oku(icerik: bytes) -> str:
+    from pypdf import PdfReader
+    okuyucu = PdfReader(io.BytesIO(icerik))
+    return "\n".join((s.extract_text() or "") for s in okuyucu.pages)
+
+
+def word_oku(icerik: bytes) -> str:
+    from docx import Document
+    belge = Document(io.BytesIO(icerik))
+    satirlar = [p.text for p in belge.paragraphs if p.text.strip()]
+    for tablo in belge.tables:
+        for satir in tablo.rows:
+            satirlar.append(" | ".join(h.text.strip() for h in satir.cells))
+    return "\n".join(satirlar)
+
+
+def kayit_tipi(url: str) -> str:
+    yol = urlparse(url).path.lower()
+    if "/haber" in yol or "duyuru" in yol:
+        return "haber"
+    if "etkinlik" in yol:
+        return "etkinlik"
+    return "sayfa"
+
+
+# ------------------------------------------------------------------ TARAMA ---
+def siteyi_tara(max_sayfa: int = 400, max_belge: int = 150, bildir: Bildir = print) -> list[dict]:
+    """Siteyi tarar; her sayfa/belge için {tip,url,baslik,icerik,fotolar} kaydı döndürür."""
+    oturum = requests.Session()
+    oturum.headers.update(HEADERS)
+    robots = robots_yukle(oturum)
+
+    kuyruk = deque(url_normallestir(u) for u in BASLANGIC_URLLERI)
+    gorulen = set(kuyruk)
+    belge_kuyrugu: list[tuple[str, str, str]] = []   # (url, tür, bağlantı metni)
+    gorulen_belgeler: set[str] = set()
+    kayitlar: list[dict] = []
+    ziyaret = 0
+
+    while kuyruk and ziyaret < max_sayfa:
+        url = kuyruk.popleft()
+        if robots and not robots.can_fetch(HEADERS["User-Agent"], url):
+            continue
+        try:
+            r = oturum.get(url, timeout=15)
+            ziyaret += 1
+            if r.status_code != 200 or "text/html" not in r.headers.get("Content-Type", ""):
+                continue
+            son_url = url_normallestir(r.url)
+            if son_url != url and not sayfa_kapsamda_mi(son_url):
+                continue
+            bildir(f"[{ziyaret}/{max_sayfa}] {url}")
+            soup = BeautifulSoup(r.text, "html.parser")
+            baslik = (soup.title.get_text(strip=True) if soup.title else "") or "Çal MYO Sayfası"
+
+            # Bağlantılar: yeni sayfalar ve belgeler
+            for a in soup.find_all("a", href=True):
+                href = a["href"].strip()
+                if href.startswith(("mailto:", "tel:", "javascript:", "#")):
+                    continue
+                href = re.sub(r"^(https?://)+", "https://", href)   # "https://https://" hatası
+                link = url_normallestir(urljoin(url, href))
+                tur = belge_mi(link)
+                if tur and link not in gorulen_belgeler:
+                    gorulen_belgeler.add(link)
+                    belge_kuyrugu.append((link, tur, a.get_text(" ", strip=True)))
+                elif not tur and sayfa_kapsamda_mi(link) and link not in gorulen:
+                    gorulen.add(link)
+                    kuyruk.append(link)
+
+            # Fotoğraflar (logo/ikon hariç) — diske indirilmez, URL saklanır
+            fotolar = []
+            for img in soup.find_all("img"):
+                src = img.get("data-src") or img.get("src") or ""
+                foto = urljoin(url, src).split("?")[0]
+                kucuk = foto.lower()
+                if (kucuk.endswith(FOTO_UZANTILARI) and "pau.edu.tr" in urlparse(foto).netloc
+                        and not any(k in kucuk for k in ("logo", "icon", "favicon", "sprite", "banner", "slider"))
+                        and foto not in fotolar):
+                    fotolar.append(foto)
+
+            metin = html_metni(soup)
+            if len(metin) > 80:
+                kayitlar.append({"tip": kayit_tipi(url), "url": url, "baslik": baslik,
+                                 "icerik": metin, "fotolar": fotolar[:4]})
+            time.sleep(BEKLEME)
+        except Exception as e:  # noqa: BLE001 — tek sayfa hatası taramayı durdurmasın
+            bildir(f"  ! Hata ({url}): {e}")
+
+    # Belgeleri oku (sayfalardan sonra; aynı belge bir kez)
+    for i, (link, tur, baglanti_metni) in enumerate(belge_kuyrugu[:max_belge], 1):
+        try:
+            bildir(f"[belge {i}/{min(len(belge_kuyrugu), max_belge)}] {link}")
+            r = oturum.get(link, timeout=30)
+            if r.status_code != 200 or len(r.content) > MAX_BELGE_MB * 1024 * 1024:
+                continue
+            metin = pdf_oku(r.content) if tur == "pdf" else word_oku(r.content)
+            metin = "\n".join(" ".join(s.split()) for s in metin.splitlines() if s.strip())
+            if len(metin) < 50:
+                bildir(f"  ! Metin çıkmadı (taranmış/resim PDF olabilir): {dosya_adi(link)}")
+                continue
+            baslik = baglanti_metni if len(baglanti_metni) > 5 else dosya_adi(link)
+            kayitlar.append({"tip": tur, "url": link, "baslik": f"{tur.upper()}: {baslik}",
+                             "icerik": metin, "fotolar": []})
+            time.sleep(BEKLEME)
+        except Exception as e:  # noqa: BLE001
+            bildir(f"  ! Belge hatası ({link}): {e}")
+
+    bildir(f"Tarama bitti: {ziyaret} sayfa ziyaret edildi, {len(kayitlar)} kayıt, "
+           f"{len(belge_kuyrugu)} belge bağlantısı bulundu.")
+    return kayitlar
+
+
+def ortak_satirlari_temizle(kayitlar: list[dict], esik: float = 0.3) -> list[dict]:
+    """Sayfaların %30'undan fazlasında tekrar eden satırları (menü, altbilgi) atar
+    ve aynı içerikli sayfaları birleştirir. CMS'in HTML sınıflarını bilmeden çalışır."""
+    html_kayitlari = [k for k in kayitlar if k["tip"] in ("sayfa", "haber", "etkinlik")]
+    sayac = Counter()
+    for k in html_kayitlari:
+        sayac.update(set(k["icerik"].splitlines()))
+    sinir = max(3, int(len(html_kayitlari) * esik))
+    ortak = {s for s, n in sayac.items() if n >= sinir}
+
+    temiz, gorulen_ozet = [], set()
+    for k in kayitlar:
+        if k["tip"] in ("sayfa", "haber", "etkinlik"):
+            satirlar = [s for s in k["icerik"].splitlines() if s not in ortak]
+            k = {**k, "icerik": "\n".join(satirlar)}
+        ozet = hashlib.md5(k["icerik"].encode("utf-8")).hexdigest()
+        if len(k["icerik"]) < 60 or ozet in gorulen_ozet:
+            continue
+        gorulen_ozet.add(ozet)
+        temiz.append(k)
+    return temiz
+
+
+# -------------------------------------------------------------- İNDEKSLEME ---
+def metni_parcala(metin: str, boyut: int = 1200, ortusme: int = 200) -> list[str]:
+    """Paragraf sınırlarına saygı gösteren basit parçalama."""
+    metin = metin.strip()
+    if len(metin) <= boyut:
+        return [metin]
+    parcalar, bas = [], 0
+    while bas < len(metin):
+        son = min(bas + boyut, len(metin))
+        if son < len(metin):
+            kirilma = max(metin.rfind("\n", bas + boyut // 2, son), metin.rfind(". ", bas + boyut // 2, son))
+            if kirilma > bas:
+                son = kirilma + 1
+        parcalar.append(metin[bas:son].strip())
+        if son >= len(metin):
+            break
+        bas = max(son - ortusme, bas + 1)
+    return [p for p in parcalar if p]
+
+
+def gemini_gomucu(client, gorev: str) -> Callable[[list[str]], np.ndarray]:
+    """Metin listesini normalize edilmiş vektör matrisine çeviren fonksiyon döndürür."""
+    from google.genai import types
+
+    def gom(metinler: list[str]) -> np.ndarray:
+        sonuc = client.models.embed_content(
+            model=EMBED_MODELI,
+            contents=metinler,
+            config=types.EmbedContentConfig(task_type=gorev, output_dimensionality=EMBED_BOYUT),
+        )
+        m = np.array([e.values for e in sonuc.embeddings], dtype=np.float32)
+        return m / (np.linalg.norm(m, axis=1, keepdims=True) + 1e-10)
+
+    return gom
+
+
+def indeks_olustur(kayitlar: list[dict], gom: Callable[[list[str]], np.ndarray],
+                   bildir: Bildir = print) -> tuple[np.ndarray, list[dict]]:
+    parcalar = []
+    for k in kayitlar:
+        for p in metni_parcala(k["icerik"]):
+            parcalar.append({"baslik": k["baslik"], "url": k["url"], "tip": k["tip"],
+                             "fotolar": k.get("fotolar", []), "metin": p})
+    if not parcalar:
+        raise RuntimeError("İndekslenecek metin bulunamadı — tarama sonucu boş.")
+
+    vektorler = []
+    for i in range(0, len(parcalar), EMBED_GRUP):
+        grup = parcalar[i:i + EMBED_GRUP]
+        # Başlığı da metne katmak, "staj yönergesi" gibi sorularda isabeti artırır
+        girdiler = [f"{p['baslik']}\n{p['metin']}" for p in grup]
+        for deneme in range(5):
+            try:
+                vektorler.append(gom(girdiler))
+                break
+            except Exception as e:  # noqa: BLE001 — kota (429) vb. için bekle-tekrar dene
+                bekle = 2 ** deneme * 5
+                bildir(f"  ! Embedding hatası, {bekle} sn sonra tekrar: {e}")
+                time.sleep(bekle)
+        else:
+            raise RuntimeError("Embedding servisine ulaşılamadı.")
+        bildir(f"İndeksleniyor: {min(i + EMBED_GRUP, len(parcalar))}/{len(parcalar)} parça")
+    return np.vstack(vektorler), parcalar
+
+
+def kaydet(kayitlar: list[dict], vektorler: np.ndarray, parcalar: list[dict]) -> dict:
+    os.makedirs(VERI_KLASORU, exist_ok=True)
+    bilgi = {"guncelleme": datetime.now(timezone.utc).isoformat(timespec="minutes"),
+             "kayit": len(kayitlar), "parca": len(parcalar), "model": EMBED_MODELI}
+    with open(BILGI_BANKASI, "w", encoding="utf-8") as f:
+        json.dump({"bilgi": bilgi, "kayitlar": kayitlar}, f, ensure_ascii=False, indent=1)
+    np.savez_compressed(INDEKS_DOSYASI, vektorler=vektorler.astype(np.float16))
+    with open(PARCA_DOSYASI, "w", encoding="utf-8") as f:
+        json.dump({"bilgi": bilgi, "parcalar": parcalar}, f, ensure_ascii=False)
+    return bilgi
+
+
+def tam_guncelleme(client, max_sayfa: int = 400, bildir: Bildir = print) -> dict:
+    kayitlar = ortak_satirlari_temizle(siteyi_tara(max_sayfa=max_sayfa, bildir=bildir))
+    bildir(f"Temizlik sonrası {len(kayitlar)} kayıt kaldı.")
+    vektorler, parcalar = indeks_olustur(kayitlar, gemini_gomucu(client, "RETRIEVAL_DOCUMENT"), bildir)
+    return kaydet(kayitlar, vektorler, parcalar)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Çal MYO sitesini tara ve indeksle")
+    ap.add_argument("--max-sayfa", type=int, default=400)
+    arg = ap.parse_args()
+    from google import genai
+    anahtar = os.environ.get("GEMINI_API_KEY")
+    if not anahtar:
+        raise SystemExit("GEMINI_API_KEY ortam değişkeni tanımlı değil.")
+    print(tam_guncelleme(genai.Client(api_key=anahtar), max_sayfa=arg.max_sayfa))
