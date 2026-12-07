@@ -18,24 +18,85 @@ import streamlit as st
 import tarayici as tr
 
 # ------------------------------------------------------------------ SAYFA ---
-st.set_page_config(page_title="Çal MYO Port AI", page_icon="🍇", layout="centered")
+st.set_page_config(page_title="Çal MYO Port AI", page_icon=":material/school:", layout="centered")
 
-st.markdown(
-    """
-    <style>
-      .port-baslik {background: linear-gradient(90deg,#0b3d6e,#1f6fb2); color:#fff;
-                    padding:18px 22px; border-radius:14px; margin-bottom:8px}
-      .port-baslik h1 {color:#fff; font-size:1.7rem; margin:0}
-      .port-baslik p  {color:#dbe9f7; margin:4px 0 0 0; font-size:.95rem}
-      .kucuk-not {color:#888; font-size:.8rem}
-    </style>
-    <div class="port-baslik">
-      <h1>🍇 Çal MYO Port AI</h1>
-      <p>Pamukkale Üniversitesi Çal Meslek Yüksekokulu dijital bilgi ve rehberlik asistanı</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+TASARIM = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+.stApp, p, li, h1, h2, h3, a, label, textarea, input, button,
+.hero, .yan-kart, .yan-baslik, .cip, .kucuk-not {font-family:'Plus Jakarta Sans',system-ui,sans-serif !important}
+#MainMenu, footer, [data-testid="stToolbar"] {visibility:hidden}
+[data-testid="stHeader"] {background:transparent}
+[data-testid="stBottom"], [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] {background:transparent !important}
+[data-testid="stAppViewContainer"] {
+  background:
+    radial-gradient(900px 420px at 0% -10%, rgba(31,111,178,.16), transparent 60%),
+    radial-gradient(700px 380px at 110% 0%, rgba(24,179,199,.14), transparent 60%),
+    #f6f8fc;
+}
+.block-container {padding-top:2.2rem; max-width:820px}
+
+/* ---------- Karşılama alanı ---------- */
+.hero {position:relative; overflow:hidden; border-radius:24px; padding:30px 30px 26px;
+  background:linear-gradient(135deg,#0a2350 0%,#123f86 45%,#1679b8 80%,#18b3c7 100%);
+  color:#fff; box-shadow:0 24px 60px -28px rgba(10,35,80,.65); margin-bottom:18px}
+.hero::before {content:""; position:absolute; inset:0;
+  background-image:linear-gradient(rgba(255,255,255,.07) 1px,transparent 1px),
+                   linear-gradient(90deg,rgba(255,255,255,.07) 1px,transparent 1px);
+  background-size:28px 28px;
+  -webkit-mask-image:linear-gradient(180deg,#000 10%,transparent 95%);
+  mask-image:linear-gradient(180deg,#000 10%,transparent 95%)}
+.hero::after {content:""; position:absolute; width:260px; height:260px; right:-70px; top:-90px;
+  border-radius:50%; background:radial-gradient(circle,rgba(255,255,255,.28),transparent 65%)}
+.hero > * {position:relative; z-index:1}
+.ust-satir {display:flex; align-items:center; gap:14px}
+.rozet {width:52px; height:52px; border-radius:16px; display:grid; place-items:center;
+  font-weight:800; font-size:1.05rem; letter-spacing:.5px; color:#0a2350;
+  background:linear-gradient(135deg,#ffffff,#cfeaf7); box-shadow:0 8px 20px -8px rgba(0,0,0,.45)}
+.hero h1 {color:#fff !important; font-size:1.9rem; font-weight:800; margin:0; padding:0; line-height:1.1; letter-spacing:-.5px}
+.hero .alt {color:#cfe3f7; font-size:.92rem; margin-top:4px; font-weight:500}
+.hero .aciklama {color:#eaf3fc; font-size:.98rem; line-height:1.6; margin:18px 0 16px; max-width:640px}
+.cipler {display:flex; flex-wrap:wrap; gap:8px}
+.cip {display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px;
+  font-size:.8rem; font-weight:600; color:#fff; background:rgba(255,255,255,.14);
+  border:1px solid rgba(255,255,255,.22); backdrop-filter:blur(6px)}
+.cip b {color:#9ff3ff}
+.nokta {width:7px; height:7px; border-radius:50%; background:#5df2a5; box-shadow:0 0 0 4px rgba(93,242,165,.25)}
+
+/* ---------- Sohbet ---------- */
+[data-testid="stChatMessage"] {background:#fff; border:1px solid #e6ebf3; border-radius:18px;
+  padding:14px 16px; box-shadow:0 6px 20px -14px rgba(16,40,90,.35); margin-bottom:10px}
+[data-testid="stChatMessageAvatarCustom"] {background:linear-gradient(135deg,#123f86,#18b3c7) !important;
+  border:none !important; border-radius:12px !important; width:2.1rem; height:2.1rem}
+[data-testid="stChatMessageAvatarCustom"] span {color:#fff !important}
+[data-testid="stChatMessage"]:has(.kullanici) {background:linear-gradient(135deg,#eef5ff,#e6fafc);
+  border-color:#d3e5fa; width:88%; margin-left:auto}
+[data-testid="stChatMessage"] [data-testid="stElementContainer"]:has(.kullanici) {display:none}
+[data-testid="stChatMessage"]:has(.kullanici) [data-testid="stChatMessageAvatarCustom"] {background:#0a2350 !important}
+.kullanici {display:none}
+[data-testid="stExpander"] details {border-radius:12px; border-color:#e3e9f2}
+[data-testid="stExpander"] summary {font-size:.85rem}
+[data-testid="stChatInput"] > div {border-radius:18px !important; border:1.5px solid #c9d8ee !important;
+  box-shadow:0 10px 30px -18px rgba(18,63,134,.55)}
+[data-testid="stChatInput"] > div:focus-within {border-color:#1679b8 !important}
+
+/* ---------- Yan menü ---------- */
+[data-testid="stSidebar"] {background:linear-gradient(180deg,#0a2350,#0f3470)}
+[data-testid="stSidebar"] p, [data-testid="stSidebar"] span, [data-testid="stSidebar"] label,
+[data-testid="stSidebar"] summary {color:#dfeaf8}
+[data-testid="stSidebar"] .stButton button {background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.18);
+  border-radius:12px; color:#fff}
+[data-testid="stSidebar"] .stButton button:hover {background:rgba(255,255,255,.16); border-color:#9ff3ff}
+[data-testid="stSidebar"] input {color:#0a2350 !important}
+.yan-baslik {font-weight:800; font-size:1.05rem; color:#fff !important; margin-bottom:8px}
+.yan-kart {background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.14); border-radius:14px;
+  padding:12px 14px; font-size:.85rem; line-height:1.55; margin-bottom:12px; color:#dfeaf8}
+.yan-kart b {color:#9ff3ff}
+.kucuk-not {color:#7a869a; font-size:.78rem; text-align:center; margin-top:14px}
+.kucuk-not a {color:#1679b8}
+</style>
+"""
+st.markdown(TASARIM, unsafe_allow_html=True)
 
 
 def gizli(ad: str, varsayilan: str | None = None) -> str | None:
@@ -61,7 +122,10 @@ if not API_ANAHTARI:
 @st.cache_resource
 def istemci():
     from google import genai
-    return genai.Client(api_key=API_ANAHTARI)
+    from google.genai import types
+    # Zaman sınırı ve sınırlı tekrar: kota dolduğunda uygulama kilitlenmesin
+    return genai.Client(api_key=API_ANAHTARI, http_options=types.HttpOptions(
+        timeout=30_000, retry_options=types.HttpRetryOptions(attempts=2, max_delay=4)))
 
 
 client = istemci()
@@ -171,11 +235,24 @@ def kelime_puani(soru: str, damga: str, k1: float = 1.2, b: float = 0.75) -> np.
     return puan / puan.max() if puan.max() > 0 else puan
 
 
+@st.cache_data(max_entries=1000, show_spinner=False)
+def _soru_vektoru(metin: str) -> np.ndarray:
+    return tr.gemini_gomucu(client, "RETRIEVAL_QUERY")([metin])[0]
+
+
+def soru_vektoru(metin: str) -> np.ndarray | None:
+    try:
+        return _soru_vektoru(metin)
+    except Exception:  # noqa: BLE001 — kota/zaman aşımı: anlamsal arama atlanır
+        return None
+
+
 def ilgili_parcalar(soru: str, adet: int = 8) -> list[dict]:
     """Hibrit arama: anlamsal benzerlik + tüm parçalarda anahtar kelime + içerik türü katkısı."""
     genis = arama_metni(soru)
-    sv = tr.gemini_gomucu(client, "RETRIEVAL_QUERY")([genis])[0]
-    anlam = vektorler @ sv
+    sv = soru_vektoru(genis)
+    # Kota dolduysa ya da servis yanıt vermiyorsa yalnızca anahtar kelime (BM25) araması kullanılır
+    anlam = vektorler @ sv if sv is not None else np.zeros(len(parcalar), dtype=np.float32)
     kelime = kelime_puani(genis, indeks_bilgisi.get("guncelleme", ""))
     tur = np.array([TIP_KATKISI.get(p["tip"], 0.0) for p in parcalar], dtype=np.float32)
     puan = anlam + 0.2 * kelime + tur
@@ -258,37 +335,39 @@ def cevap_akisi(soru: str, kaynaklar: list[dict], gecmis: list[dict]):
             return
         except Exception as e:  # noqa: BLE001
             son_hata = e
-    yield f"\n\n⚠️ Şu anda yanıt üretilemedi. Lütfen biraz sonra tekrar deneyin. ({son_hata})"
+    if son_hata and ("429" in str(son_hata) or "RESOURCE_EXHAUSTED" in str(son_hata)):
+        yield ("\n\nŞu anda yapay zekâ servisinin kullanım sınırına ulaşıldı. "
+               "Lütfen birkaç dakika sonra tekrar deneyin.")
+    else:
+        yield "\n\nŞu anda yanıt üretilemedi. Lütfen biraz sonra tekrar deneyin."
 
 
 # ------------------------------------------------------------------ YAN MENÜ ---
-ORNEK_SORULAR = [
-    "Okulumuzda hangi programlar var?",
-    "Staj ile ilgili belgeler ve kurallar neler?",
-    "Son duyurular neler?",
-    "Okula nasıl ulaşırım, iletişim bilgileri neler?",
-]
+KAYIT_SAYISI = indeks_bilgisi.get("kayit", 0) if indeks_bilgisi else 0
+SON_GUNCELLEME = (indeks_bilgisi.get("guncelleme", "") if indeks_bilgisi else "")[:10]
+if SON_GUNCELLEME.count("-") == 2:
+    _y, _a, _g = SON_GUNCELLEME.split("-")
+    SON_GUNCELLEME = f"{_g}.{_a}.{_y}"
 
 with st.sidebar:
-    st.subheader("Neler sorabilirsin?")
-    st.write("Programlar, duyurular, haberler, etkinlikler, staj ve yönetmelik belgeleri.")
-    for s in ORNEK_SORULAR:
-        if st.button(s, use_container_width=True):
-            st.session_state.bekleyen_soru = s
-    st.divider()
-    if indeks_bilgisi:
-        st.caption(f"📚 Bilgi bankası: {indeks_bilgisi.get('kayit', '?')} sayfa/belge · "
-                   f"son güncelleme {indeks_bilgisi.get('guncelleme', '?')[:10]}")
-    if st.button("🧹 Sohbeti temizle", use_container_width=True):
+    st.markdown('<div class="yan-baslik">Port AI hakkında</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="yan-kart">Çal MYO Port AI, okulumuzun web sitesindeki sayfaları, haberleri, '
+        'etkinlikleri ve indirilebilir belgeleri okuyarak sorularını yanıtlar. Her cevabın altında '
+        'kullandığı kaynakları görebilirsin.</div>'
+        f'<div class="yan-kart"><b>{KAYIT_SAYISI}</b> sayfa ve belge<br>'
+        f'Son güncelleme: <b>{SON_GUNCELLEME or "-"}</b><br>Her pazartesi otomatik güncellenir.</div>',
+        unsafe_allow_html=True)
+    if st.button("Sohbeti temizle", icon=":material/refresh:", use_container_width=True):
         st.session_state.mesajlar = []
         st.rerun()
 
-    with st.expander("🔒 Yönetici"):
+    with st.expander("Yönetici", icon=":material/lock:"):
         if not ADMIN_SIFRE:
             st.caption("Yönetici paneli için Secrets'a ADMIN_SIFRE ekleyin.")
         elif st.text_input("Şifre", type="password") == ADMIN_SIFRE:
             max_sayfa = st.slider("En fazla sayfa", 20, 1200, 900, step=20)
-            if st.button("🔄 Siteyi tara ve bilgi bankasını güncelle", use_container_width=True):
+            if st.button("Siteyi tara ve bilgi bankasını güncelle", use_container_width=True):
                 with st.status("Çal MYO sitesi taranıyor...", expanded=True) as durum:
                     satir = st.empty()
                     bilgi = tr.tam_guncelleme(client, max_sayfa=max_sayfa, bildir=lambda m: satir.write(m),
@@ -303,7 +382,7 @@ with st.sidebar:
                     for yol in tr.yollar(PANEL_KLASORU):
                         if os.path.exists(yol):   # zip içinde veri/ adıyla: repoya doğrudan konabilir
                             z.write(yol, arcname=os.path.join(tr.VERI_KLASORU, os.path.basename(yol)))
-                st.download_button("⬇️ veri/ klasörünü indir (zip)", tampon.getvalue(),
+                st.download_button("veri/ klasörünü indir (zip)", tampon.getvalue(),
                                    "calmyo_veri.zip", use_container_width=True)
 
 # ------------------------------------------------------------------- SOHBET ---
@@ -315,10 +394,26 @@ if vektorler is None or not parcalar:
 if "mesajlar" not in st.session_state:
     st.session_state.mesajlar = []
 
-if not st.session_state.mesajlar:
-    with st.chat_message("assistant", avatar="🍇"):
-        st.markdown("Merhaba! Ben **Çal MYO Port AI**. Okulumuzun programları, duyuruları, "
-                    "haberleri, staj ve yönetmelik belgeleri hakkında sorularını yanıtlayabilirim.")
+st.markdown(f"""
+<div class="hero">
+  <div class="ust-satir">
+    <div class="rozet">ÇM</div>
+    <div><h1>Çal MYO Port AI</h1>
+    <div class="alt">Pamukkale Üniversitesi · Çal Meslek Yüksekokulu</div></div>
+  </div>
+  <div class="aciklama">Okulumuzun yapay zekâ destekli bilgi asistanı. Programlar, akademik kadro,
+  duyurular, sınav programları, staj, formlar ve dilekçeler hakkında merak ettiğini yaz; cevabı okulun
+  kendi sayfalarından bulup kaynağıyla birlikte getirsin.</div>
+  <div class="cipler">
+    <span class="cip"><span class="nokta"></span>Çevrimiçi</span>
+    <span class="cip"><b>{KAYIT_SAYISI}</b> sayfa ve belge</span>
+    <span class="cip">Kaynak gösterir</span>
+    <span class="cip">Haftalık güncellenir</span>
+  </div>
+</div>
+""", unsafe_allow_html=True)
+
+AVATAR = {"assistant": ":material/school:", "user": ":material/person:"}
 
 
 def kaynaklari_goster(kaynaklar: list[dict]):
@@ -326,38 +421,42 @@ def kaynaklari_goster(kaynaklar: list[dict]):
     for k in kaynaklar:
         if k["url"] not in [g["url"] for g in gorulen]:
             gorulen.append(k)
-    with st.expander(f"📎 Kaynaklar ({len(gorulen)})"):
+    with st.expander(f"Kaynaklar ({len(gorulen)})", icon=":material/link:"):
         for k in gorulen:
-            simge = {"pdf": "📄", "word": "📝", "haber": "📰", "etkinlik": "📅"}.get(k["tip"], "🔗")
+            simge = {"pdf": ":material/picture_as_pdf:", "word": ":material/description:",
+                     "haber": ":material/newspaper:", "etkinlik": ":material/event:"}.get(
+                         k["tip"], ":material/language:")
             st.markdown(f"{simge} [{k['baslik']}]({k['url']})")
 
 
 for m in st.session_state.mesajlar:
-    with st.chat_message(m["role"], avatar="🍇" if m["role"] == "assistant" else None):
+    with st.chat_message(m["role"], avatar=AVATAR[m["role"]]):
+        if m["role"] == "user":
+            st.markdown('<span class="kullanici"></span>', unsafe_allow_html=True)
         st.markdown(m["content"])
         for foto in m.get("fotolar", []):
             st.image(foto, width=380)
         if m.get("kaynaklar"):
             kaynaklari_goster(m["kaynaklar"])
 
-soru = st.chat_input("Sorunu yaz... (ör. Staj defteri ne zaman teslim edilir?)")
-soru = soru or st.session_state.pop("bekleyen_soru", None)
+soru = st.chat_input("Bir soru yaz… örneğin: Staj defteri ne zaman teslim edilir?")
 
 if soru:
     gecmis = list(st.session_state.mesajlar)
     st.session_state.mesajlar.append({"role": "user", "content": soru})
-    with st.chat_message("user"):
+    with st.chat_message("user", avatar=AVATAR["user"]):
+        st.markdown('<span class="kullanici"></span>', unsafe_allow_html=True)
         st.markdown(soru)
 
-    with st.chat_message("assistant", avatar="🍇"):
+    with st.chat_message("assistant", avatar=AVATAR["assistant"]):
         try:
-            with st.spinner("Okul sayfaları ve belgeler taranıyor..."):
+            with st.spinner("Okulun sayfaları ve belgeleri inceleniyor…"):
                 # Takip sorularında ("peki son tarihi ne?") önceki soruyu da aramaya kat
                 arama = soru if not gecmis else f"{gecmis[-2]['content'] if len(gecmis) >= 2 else ''} {soru}"
                 kaynaklar = ilgili_parcalar(arama)
             yanit = st.write_stream(cevap_akisi(soru, kaynaklar, gecmis))
         except Exception as e:  # noqa: BLE001
-            kaynaklar, yanit = [], f"⚠️ Bir hata oluştu, lütfen tekrar deneyin. ({e})"
+            kaynaklar, yanit = [], "Bir sorun oluştu, lütfen biraz sonra tekrar deneyin."
             st.markdown(yanit)
 
         # Haber/etkinlik sorularında ilgili fotoğrafları göster
@@ -375,6 +474,6 @@ if soru:
     st.session_state.mesajlar.append({"role": "assistant", "content": yanit,
                                       "fotolar": fotolar, "kaynaklar": kaynaklar})
 
-st.markdown('<p class="kucuk-not">Çal MYO Port AI yapay zekâ ile yanıt verir ve hata yapabilir. '
+st.markdown('<p class="kucuk-not">Port AI yapay zekâ ile yanıt verir ve hata yapabilir. '
             'Resmî bilgiler için <a href="https://www.pau.edu.tr/calmyo" target="_blank">okul web sitesini</a> '
             'esas alın.</p>', unsafe_allow_html=True)
